@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME OneMap Overlay
 // @namespace    https://github.com/cheesetofu/WME-OneMap-Overlay
-// @version      0.2.2
+// @version      0.2.3
 // @description  Show the Singapore Land Authority OneMap Default (HD) basemap as a comparison layer in the Waze Map Editor.
 // @author       Ketchup
 // @license      MIT
@@ -36,7 +36,7 @@
 
   const SCRIPT_ID = "wme-onemap-overlay";
   const SCRIPT_NAME = "WME OneMap Overlay";
-  const SCRIPT_VERSION = "0.2.2";
+  const SCRIPT_VERSION = "0.2.3";
   const STORAGE_KEY = SCRIPT_ID + ":state";
   const LAYER_NAME = "OneMap (Default HD)";
   const TILE_URL = "https://www.onemap.gov.sg/maps/tiles/Default_HD/${z}/${x}/${y}.png";
@@ -147,26 +147,29 @@
     const layers = olMap.layers;
     const base = olMap.baseLayer;
     const idx = layers.indexOf(ours);
-    if (idx < 0) return;
+    if (idx < 0) return false;
     let lastImagery = -1;
+    layers.forEach((l, i) => {
+      if (l !== ours && !isOtherOverlay(l, ours) && isImagery(l, base)) lastImagery = Math.max(lastImagery, i);
+    });
+    // Only editor layers ABOVE the imagery count. WME keeps some (e.g. feature-events-service)
+    // below the imagery; counting those made every position look wrong, so overlays kept
+    // swapping places and flashing.
     let firstEditor = layers.length;
     let lastEditor = -1;
     layers.forEach((l, i) => {
-      if (l === ours || isOtherOverlay(l, ours)) return;
-      if (isImagery(l, base)) lastImagery = Math.max(lastImagery, i);
-      else {
-        firstEditor = Math.min(firstEditor, i);
-        lastEditor = Math.max(lastEditor, i);
-      }
+      if (l === ours || isOtherOverlay(l, ours) || isImagery(l, base) || i < lastImagery) return;
+      firstEditor = Math.min(firstEditor, i);
+      lastEditor = Math.max(lastEditor, i);
     });
     if (above) {
-      if (idx > lastEditor) return;
+      if (idx > lastEditor) return false;
       olMap.setLayerIndex(ours, layers.length - 1);
-    } else {
-      if (idx > lastImagery && idx < firstEditor) return;
-      // Index just above the top imagery layer, allowing for our own removal.
-      olMap.setLayerIndex(ours, idx < lastImagery ? lastImagery : lastImagery + 1);
+      return true;
     }
+    if (idx > lastImagery && idx < firstEditor) return false;
+    olMap.setLayerIndex(ours, idx < lastImagery ? lastImagery : lastImagery + 1);
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -278,11 +281,24 @@
     // --- Stacking ----------------------------------------------------------
     let busy = false;
     let pending = false;
+    // Safety brake: if something keeps undoing our position, stop adjusting for a minute
+    // instead of trading moves with it (each move makes the browser redraw = flashing).
+    const recentMoves = [];
+    let pausedUntil = 0;
     const doRestack = () => {
-      if (busy) return;
+      if (busy || Date.now() < pausedUntil) return;
       busy = true;
       try {
-        placeLayer(olMap, layer, state.above);
+        if (placeLayer(olMap, layer, state.above)) {
+          const now = Date.now();
+          recentMoves.push(now);
+          while (recentMoves.length && now - recentMoves[0] > 10000) recentMoves.shift();
+          if (recentMoves.length > 8) {
+            pausedUntil = now + 60000;
+            recentMoves.length = 0;
+            console.warn("[" + SCRIPT_ID + "] layer position keeps being changed by something else; pausing re-ordering for 60 s");
+          }
+        }
       } finally {
         busy = false;
       }

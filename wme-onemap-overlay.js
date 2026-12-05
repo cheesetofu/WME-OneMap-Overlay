@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         WME OneMap Overlay
-// @namespace    ketchup/wme-onemap-overlay
+// @namespace    https://github.com/cheesetofu/WME-OneMap-Overlay
 // @version      0.2.2
 // @description  Show the Singapore Land Authority OneMap Default (HD) basemap as a comparison layer in the Waze Map Editor.
 // @author       Ketchup

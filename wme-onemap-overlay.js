@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         WME OneMap Overlay
-// @version      0.2.1
-// @description  Overlay the Singapore Land Authority OneMap Default (HD) basemap on the Waze Map Editor.
+// @namespace    ketchup/wme-onemap-overlay
+// @version      0.2.2
+// @description  Show the Singapore Land Authority OneMap Default (HD) basemap as a comparison layer in the Waze Map Editor.
 // @author       Ketchup
 // @license      MIT
-// @namespace    WME-OneMap-Overlay
 // @match        https://www.waze.com/editor*
 // @match        https://www.waze.com/*/editor*
 // @match        https://beta.waze.com/editor*
@@ -24,6 +24,11 @@
  * short-circuited to a blank pixel; past z19 the z19 tiles are upscaled.
  *
  * Map data © OneMap / Singapore Land Authority, Singapore Open Data Licence.
+ * The licence requires attribution wherever the data is used, and the Waze map
+ * doesn't credit OneMap, so until Waze approves OneMap as a source this layer
+ * is for comparing, not for copying into Waze.
+ *
+ * Adapted from WME NLSC Overlay (MIT, © 2026 Waze Community Taiwan).
  */
 
 (function () {
@@ -31,7 +36,7 @@
 
   const SCRIPT_ID = "wme-onemap-overlay";
   const SCRIPT_NAME = "WME OneMap Overlay";
-  const SCRIPT_VERSION = "0.2.1";
+  const SCRIPT_VERSION = "0.2.2";
   const STORAGE_KEY = SCRIPT_ID + ":state";
   const LAYER_NAME = "OneMap (Default HD)";
   const TILE_URL = "https://www.onemap.gov.sg/maps/tiles/Default_HD/${z}/${x}/${y}.png";
@@ -124,20 +129,43 @@
   // ---------------------------------------------------------------------------
   // Stacking: above satellite imagery, below roads/places (or above them if
   // "above" is on).
+  // Only ever moves this script's own layer, and only when it's out of place,
+  // so it can share the map with other overlay scripts (e.g. WME OSM Overlay)
+  // without the two endlessly re-shuffling each other.
   // ---------------------------------------------------------------------------
 
   function isImagery(l, base) {
     return !!l && (l === base || l.isBaseLayer === true || l.name === "satellite_imagery" || l.project === "earthengine-legacy");
   }
 
-  function restack(olMap, ours, above) {
+  /** Other tile overlays from userscripts: neither imagery nor WME editor layers. */
+  function isOtherOverlay(l, ours) {
+    return l !== ours && l.wmeTileOverlay === true;
+  }
+
+  function placeLayer(olMap, ours, above) {
+    const layers = olMap.layers;
     const base = olMap.baseLayer;
-    const others = olMap.layers.filter((l) => l !== ours);
-    const imagery = others.filter((l) => isImagery(l, base));
-    const rest = others.filter((l) => !isImagery(l, base));
-    const target = above ? [...imagery, ...rest, ours] : [...imagery, ours, ...rest];
-    for (let i = 0; i < target.length; i++) {
-      if (olMap.getLayerIndex(target[i]) !== i) olMap.setLayerIndex(target[i], i);
+    const idx = layers.indexOf(ours);
+    if (idx < 0) return;
+    let lastImagery = -1;
+    let firstEditor = layers.length;
+    let lastEditor = -1;
+    layers.forEach((l, i) => {
+      if (l === ours || isOtherOverlay(l, ours)) return;
+      if (isImagery(l, base)) lastImagery = Math.max(lastImagery, i);
+      else {
+        firstEditor = Math.min(firstEditor, i);
+        lastEditor = Math.max(lastEditor, i);
+      }
+    });
+    if (above) {
+      if (idx > lastEditor) return;
+      olMap.setLayerIndex(ours, layers.length - 1);
+    } else {
+      if (idx > lastImagery && idx < firstEditor) return;
+      // Index just above the top imagery layer, allowing for our own removal.
+      olMap.setLayerIndex(ours, idx < lastImagery ? lastImagery : lastImagery + 1);
     }
   }
 
@@ -163,6 +191,7 @@
 .om-chip.selected { box-shadow: 0 0 0 2px var(--background_default, #fff), 0 0 0 4px #2d6cdf; }
 .om-chip-original::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: linear-gradient(135deg, transparent 45%, rgba(128,128,128,.7) 47%, rgba(128,128,128,.7) 53%, transparent 55%); }
 .om-color-input { width: 28px; height: 22px; border: 1px solid rgba(128,128,128,.35); border-radius: 4px; padding: 0; background: transparent; cursor: pointer; }
+.om-warn { margin: 4px 0 12px; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; background: rgba(255,149,0,.14); border: 1px solid rgba(255,149,0,.45); }
 .om-label { font-size: 12px; opacity: .75; margin: 14px 0 6px; }
 .om-note { font-size: 11px; opacity: .65; margin-top: 16px; line-height: 1.4; }
 .om-note a { color: inherit; }
@@ -242,6 +271,7 @@
       if (typeof this.getXYZ === "function" && this.getXYZ(b).z < MIN_Z) return BLANK;
       return baseGetURL.call(this, b);
     };
+    layer.wmeTileOverlay = true; // lets other overlay scripts recognise this layer
     olMap.addLayer(layer);
     if (layer.div) layer.div.style.filter = filterFor(state.color);
 
@@ -252,7 +282,7 @@
       if (busy) return;
       busy = true;
       try {
-        restack(olMap, layer, state.above);
+        placeLayer(olMap, layer, state.above);
       } finally {
         busy = false;
       }
@@ -323,6 +353,14 @@
     tabLabel.title = SCRIPT_NAME;
     tabPane.classList.add("om-panel");
     tabPane.append(el("h4", null, "OneMap Overlay v" + SCRIPT_VERSION));
+    tabPane.append(
+      el(
+        "div",
+        { class: "om-warn" },
+        "For comparison only, until Waze approves OneMap as a source. OneMap's licence requires credit wherever its data is used, " +
+          "and the Waze map doesn't give it. Use it to spot differences, then check them against WME's own imagery and Street View."
+      )
+    );
 
     const vis = toggleSwitch(state.visible, setVisible);
     sidebarToggle = vis.cb;
@@ -346,7 +384,7 @@
     tabPane.append(el("div", { class: "om-row" }, above.node, el("span", null, "Draw above roads & places")));
 
     // Lines-only colour
-    tabPane.append(el("div", { class: "om-label" }, "Lines only (hide background, recolour roads & labels)"));
+    tabPane.append(el("div", { class: "om-label" }, "Lines only (hide background, recolour roads & labels for easier comparison)"));
     const chips = el("div", { class: "om-chips" });
     const allChips = [];
     const colorInput = el("input", { type: "color", class: "om-color-input", title: "Custom", value: state.color || "#ff3b30" });
